@@ -1,70 +1,85 @@
-﻿package com.gulamoff.quranradioaz
+package com.gulamoff.quranradioaz
 
 import android.content.Context
+import android.graphics.BitmapFactory
+import android.media.AudioAttributes
+import android.media.MediaPlayer
 import android.os.Bundle
 import android.widget.*
 import androidx.appcompat.app.AppCompatActivity
-import androidx.media3.common.MediaItem
-import androidx.media3.common.Player
-import androidx.media3.exoplayer.ExoPlayer
-import coil.load
 import java.net.URL
 import kotlin.concurrent.thread
 
 class MainActivity : AppCompatActivity() {
-    private lateinit var player: ExoPlayer
+
+    private var mediaPlayer: MediaPlayer? = null
     private lateinit var tvCurrentTitle: TextView
     private lateinit var btnPlayPause: Button
     private lateinit var ivLogo: ImageView
     private lateinit var lvSurahs: ListView
+
     private val repoBase = "https://raw." + "githubusercontent." + "com/gulamoff042/quran-stream/main"
     private val surahTitles = mutableListOf<String>()
+    private val surahUrls = mutableListOf<String>()
+    private var currentIndex = 0
+    private var isPrepared = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         setContentView(R.layout.activity_main)
+
         tvCurrentTitle = findViewById(R.id.tvCurrentTitle)
         btnPlayPause = findViewById(R.id.btnPlayPause)
         ivLogo = findViewById(R.id.ivLogo)
         lvSurahs = findViewById(R.id.lvSurahs)
 
-        ivLogo.load("$repoBase/logo.jpg")
-        player = ExoPlayer.Builder(this).build()
+        ivLogo.setImageResource(R.drawable.logo)
+
         val prefs = getSharedPreferences("quran_prefs", Context.MODE_PRIVATE)
+        currentIndex = prefs.getInt("last_index", 0)
 
-        player.addListener(object : Player.Listener {
-            override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
-                val idx = player.currentMediaItemIndex
-                if (idx in surahTitles.indices) {
-                    tvCurrentTitle.text = surahTitles[idx]
-                    prefs.edit().putInt("last_index", idx).apply()
+        btnPlayPause.setOnClickListener {
+            val mp = mediaPlayer
+            if (mp != null && isPrepared) {
+                if (mp.isPlaying) {
+                    mp.pause()
+                    btnPlayPause.text = "▶ Oxut"
+                } else {
+                    mp.start()
+                    btnPlayPause.text = "⏸ Pauza"
                 }
+            } else if (surahUrls.isNotEmpty()) {
+                playSurah(currentIndex, true)
             }
-            override fun onIsPlayingChanged(isPlaying: Boolean) {
-                btnPlayPause.text = if (isPlaying) "⏸ Pauza" else "▶ Oxut"
-            }
-        })
+        }
 
-        btnPlayPause.setOnClickListener { if (player.isPlaying) player.pause() else player.play() }
-        findViewById<Button>(R.id.btnPrev).setOnClickListener { if (player.hasPreviousMediaItem()) player.seekToPreviousMediaItem() }
-        findViewById<Button>(R.id.btnNext).setOnClickListener { if (player.hasNextMediaItem()) player.seekToNextMediaItem() }
-        lvSurahs.setOnItemClickListener { _, _, position, _ -> player.seekTo(position, 0L); player.play() }
+        findViewById<Button>(R.id.btnPrev).setOnClickListener {
+            if (currentIndex > 0) playSurah(currentIndex - 1, true)
+        }
 
-        loadPlaylist(prefs.getInt("last_index", 0))
+        findViewById<Button>(R.id.btnNext).setOnClickListener {
+            if (currentIndex + 1 < surahUrls.size) playSurah(currentIndex + 1, true)
+        }
+
+        lvSurahs.setOnItemClickListener { _, _, position, _ ->
+            playSurah(position, true)
+        }
+
+        loadPlaylist()
     }
 
-    private fun loadPlaylist(savedIndex: Int) {
+    private fun loadPlaylist() {
         thread {
             try {
                 val lines = URL("$repoBase/playlist.m3u").readText(Charsets.UTF_8).lines()
-                val items = mutableListOf<MediaItem>()
                 var currentName = ""
                 for (line in lines) {
                     val trimmed = line.trim()
-                    if (trimmed.startsWith("#EXTINF")) currentName = trimmed.substringAfterLast(",").trim()
-                    else if (trimmed.startsWith("http")) {
+                    if (trimmed.startsWith("#EXTINF")) {
+                        currentName = trimmed.substringAfterLast(",").trim()
+                    } else if (trimmed.startsWith("http")) {
                         surahTitles.add(currentName)
-                        items.add(MediaItem.fromUri(trimmed))
+                        surahUrls.add(trimmed)
                     }
                 }
                 runOnUiThread {
@@ -77,11 +92,11 @@ class MainActivity : AppCompatActivity() {
                         }
                     }
                     lvSurahs.adapter = adapter
-                    player.setMediaItems(items)
-                    val startIdx = if (savedIndex in items.indices) savedIndex else 0
-                    player.seekTo(startIdx, 0L)
-                    player.prepare()
-                    if (surahTitles.isNotEmpty()) tvCurrentTitle.text = surahTitles[startIdx]
+                    if (currentIndex !in surahUrls.indices) currentIndex = 0
+                    if (surahTitles.isNotEmpty()) {
+                        tvCurrentTitle.text = surahTitles[currentIndex]
+                        playSurah(currentIndex, false)
+                    }
                 }
             } catch (e: Exception) {
                 runOnUiThread { tvCurrentTitle.text = "İnternet xətası" }
@@ -89,5 +104,50 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    override fun onDestroy() { super.onDestroy(); player.release() }
+    private fun playSurah(index: Int, autoStart: Boolean) {
+        if (index !in surahUrls.indices) return
+        currentIndex = index
+        isPrepared = false
+        getSharedPreferences("quran_prefs", Context.MODE_PRIVATE).edit().putInt("last_index", index).apply()
+
+        tvCurrentTitle.text = "${surahTitles[index]} (Yüklənir...)"
+        btnPlayPause.text = "▶ Oxut"
+
+        mediaPlayer?.release()
+        mediaPlayer = MediaPlayer().apply {
+            setAudioAttributes(
+                AudioAttributes.Builder()
+                    .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+                    .setUsage(AudioAttributes.USAGE_MEDIA)
+                    .build()
+            )
+            setDataSource(surahUrls[index])
+            setOnPreparedListener { mp ->
+                isPrepared = true
+                tvCurrentTitle.text = surahTitles[index]
+                if (autoStart) {
+                    mp.start()
+                    btnPlayPause.text = "⏸ Pauza"
+                }
+            }
+            setOnCompletionListener {
+                if (currentIndex + 1 < surahUrls.size) {
+                    playSurah(currentIndex + 1, true)
+                } else {
+                    btnPlayPause.text = "▶ Oxut"
+                }
+            }
+            setOnErrorListener { _, _, _ ->
+                tvCurrentTitle.text = "Xəta: ${surahTitles[index]}"
+                true
+            }
+            prepareAsync()
+        }
+    }
+
+    override fun onDestroy() {
+        super.onDestroy()
+        mediaPlayer?.release()
+        mediaPlayer = null
+    }
 }
